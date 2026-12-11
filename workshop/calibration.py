@@ -38,6 +38,7 @@ Wind correction (German wind only)
 """
 
 import logging
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -181,6 +182,74 @@ def apply_must_run(n: pypsa.Network) -> None:
         logger.info("Must-run %s: %.0f to %.0f MW of %.0f MW", group, floor[group].min(), floor[group].max(), cap)
 
 
+# --- 4. bids of wind and solar -------------------------------------------------
+
+# Wind and solar do not all bid zero: what a plant bids follows from its
+# support scheme (fixed tariff: price-insensitive; market premium: -premium
+# unless section 51 EEG withdraws it at negative prices; out of support: 0).
+# Each wind and solar generator is split into tranches with the same
+# availability and carrier and their own marginal cost.
+#
+# Germany: capacity shares per bid level from the Marktstammdatenregister
+# (units in operation on 1 July 2025), built by
+# workshop/analysis/build_res_bid_tranches.py, which also documents the rules.
+RES_BID_TRANCHES = Path(__file__).resolve().parents[1] / "data/backcast/res_bid_tranches_de_2025.csv"
+
+# Neighbours: MaStR covers Germany only. Rough share of solar capacity in
+# small-scale systems (households, net metering, fixed tariffs, micro
+# prosumers) that does not react to the price, 2024/25. These are estimates
+# from national statistics and not a fit; check them before relying on them.
+# The rest of their wind and solar keeps bidding ~0: most of their support
+# schemes (SDE++, French CfD, Danish premium, Austrian EAG, Polish CfD)
+# pay nothing at negative prices.
+NEIGHBOUR_INSENSITIVE_SOLAR = {
+    "AT": 0.5, "BE": 0.6, "CH": 0.7, "CZ": 0.45, "DK": 0.25,
+    "FR": 0.3, "LU": 0.5, "NL": 0.45, "PL": 0.6,
+}
+INSENSITIVE_BID = -500.0  # harmonised minimum clearing price of the day-ahead market
+
+RES_CARRIERS = {
+    "solar": ["solar", "solar-hsat"],
+    "onwind": ["onwind"],
+    "offwind": ["offwind-ac", "offwind-dc", "offwind-float"],
+}
+
+
+def split_by_tranches(n: pypsa.Network, gens: pd.Index, tranches: list[tuple[float, float]]) -> None:
+    """Replace each generator by one copy per (share, bid) tranche."""
+    if gens.empty:
+        return
+    g = n.generators.loc[gens]
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")[gens]
+    defaults = n.components.generators.defaults
+    static_inputs = defaults.index[defaults.status.str.startswith("Input") & defaults.static]
+    keep = [a for a in static_inputs if a in g.columns and a not in
+            ("name", "p_nom", "p_nom_min", "p_nom_max", "p_max_pu", "marginal_cost")]
+    for i, (share, bid) in enumerate(tranches):
+        names = gens + f" bid{i}"
+        p_nom = (g.p_nom * share).values
+        marginal_cost = g.marginal_cost.values if bid >= 0 else bid
+        n.add("Generator", names, p_nom=p_nom, p_nom_min=p_nom, p_nom_max=p_nom,
+              marginal_cost=marginal_cost, p_max_pu=p_max_pu.set_axis(names, axis=1),
+              **{a: g[a].values for a in keep})
+    n.remove("Generator", gens)
+
+
+def apply_res_bids(n: pypsa.Network) -> None:
+    g = n.generators
+    country = g.bus.map(n.buses.country)
+    tranches = pd.read_csv(RES_BID_TRANCHES)
+    for tech, carriers in RES_CARRIERS.items():
+        t = tranches[tranches.technology == tech]
+        split_by_tranches(n, g.index[g.carrier.isin(carriers) & (country == "DE")],
+                          list(zip(t.share / t.share.sum(), t.bid_eur_mwh)))
+    g = n.generators
+    country = g.bus.map(n.buses.country)
+    for c, share in NEIGHBOUR_INSENSITIVE_SOLAR.items():
+        split_by_tranches(n, g.index[g.carrier.isin(RES_CARRIERS["solar"]) & (country == c)],
+                          [(share, INSENSITIVE_BID), (1 - share, 0.0)])
+
+
 def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     """
     Adjust the network before it is solved.
@@ -197,3 +266,4 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     """
     correct_wind(n)
     apply_must_run(n)
+    apply_res_bids(n)
