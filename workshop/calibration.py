@@ -37,9 +37,13 @@ Wind correction (German wind only)
    so the spatial pattern and the timing of the weather stay as modelled.
 """
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pypsa
+
+logger = logging.getLogger(__name__)
 
 # --- 1. offshore placement --------------------------------------------------
 
@@ -124,6 +128,57 @@ def correct_wind(n: pypsa.Network) -> None:
         map_capacity_factor(n, tech)
 
 
+# --- 3. must-run floors ----------------------------------------------------------
+
+# German thermal output that runs whatever the price: heat-led CHP (hard coal,
+# gas, part of lignite), biogas under the EEG, waste incineration, refinery and
+# industrial units. Floor in MW = a + b cos(2 pi d/365) + c sin(2 pi d/365),
+# d = day of year, fitted to the monthly 5th percentile of measured public net
+# generation in 2025 without September by workshop/analysis/fit_must_run.py.
+# Defined by the calendar alone, so it holds for any week of 2025.
+MUST_RUN_FLOOR = {
+    "lignite": [3537, 965, 548],
+    "coal": [1415, 881, 306],
+    "gas": [2417, 1869, 183],
+    "biomass": [3626, 397, 116],
+    "waste": [803, -28, -151],
+    "oil": [198, -35, 40],
+}
+# floor group -> model carriers that carry it (gas CHP is modelled as CCGT, not OCGT)
+MUST_RUN_CARRIERS = {
+    "lignite": ["lignite"],
+    "coal": ["coal"],
+    "gas": ["CCGT"],
+    "biomass": ["biomass"],
+    "waste": ["waste"],
+    "oil": ["oil"],
+}
+
+
+def must_run_floor_mw(snapshots: pd.DatetimeIndex) -> pd.DataFrame:
+    w = 2 * np.pi * snapshots.dayofyear.values / 365
+    return pd.DataFrame({g: a + b * np.cos(w) + c * np.sin(w) for g, (a, b, c) in MUST_RUN_FLOOR.items()},
+                        index=snapshots).clip(lower=0)
+
+
+def apply_must_run(n: pypsa.Network) -> None:
+    """Set p_min_pu of German thermal generators so that each group produces at least its floor."""
+    floor = must_run_floor_mw(n.snapshots)
+    g = n.generators
+    de = g.bus.map(n.buses.country) == "DE"
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
+    for group, carriers in MUST_RUN_CARRIERS.items():
+        gens = g.index[de & g.carrier.isin(carriers)]
+        cap = g.p_nom[gens].sum()
+        if cap == 0:
+            continue
+        share = (floor[group] / cap).clip(upper=1)
+        # every unit of the group runs at the same share, never above what is available
+        p_min_pu = pd.DataFrame({gen: share for gen in gens}, index=n.snapshots)
+        n.generators_t.p_min_pu[gens] = p_min_pu.clip(upper=p_max_pu[gens])
+        logger.info("Must-run %s: %.0f to %.0f MW of %.0f MW", group, floor[group].min(), floor[group].max(), cap)
+
+
 def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     """
     Adjust the network before it is solved.
@@ -139,3 +194,4 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
         The full workflow configuration.
     """
     correct_wind(n)
+    apply_must_run(n)
