@@ -131,22 +131,25 @@ def correct_wind(n: pypsa.Network) -> None:
 
 # --- 3. thermal availability -------------------------------------------------
 
-# Hourly availability per carrier of German thermal plants as announced on the
-# ENTSO-E Transparency Platform before each day-ahead auction (REMIT outage
-# messages, units >= 100 MW). Built by workshop/analysis/build_thermal_availability.py.
-THERMAL_AVAILABILITY = Path(__file__).resolve().parents[1] / "data/backcast/thermal_availability_entsoe_2025.csv"
+# Daily availability per carrier of German conventional plants: available /
+# (available + non-usable) capacity of the units that report outages to EEX
+# Transparency (REMIT), as published by Energy-Charts. Built by
+# workshop/analysis/build_thermal_availability_eex.py. Planned outages in it
+# were announced ahead of the auction; forced outages are in their final
+# version, so this is close to, not strictly, what the market knew.
+# (workshop/analysis/build_thermal_availability.py builds an hourly, strictly
+# ex-ante table from ENTSO-E instead, but needs an ENTSO-E API token.)
+THERMAL_AVAILABILITY = Path(__file__).resolve().parents[1] / "data/backcast/thermal_availability_eex_2025.csv"
 
 
 def apply_thermal_availability(n: pypsa.Network) -> None:
-    """Scale p_max_pu of German thermal generators by the announced availability."""
-    if not THERMAL_AVAILABILITY.exists():
-        logger.warning("No %s, thermal plants stay fully available.", THERMAL_AVAILABILITY)
-        return
-    avail = pd.read_csv(THERMAL_AVAILABILITY, index_col=0, parse_dates=True)
-    missing = n.snapshots.difference(avail.index)
-    if len(missing):
-        logger.warning("No announced availability for %d of %d hours; those stay at 1.", len(missing), len(n.snapshots))
-    avail = avail.reindex(n.snapshots).fillna(1.0)
+    """Scale p_max_pu of German thermal generators by the share of capacity not in outage."""
+    daily = pd.read_csv(THERMAL_AVAILABILITY, index_col=0, parse_dates=True)
+    local_day = n.snapshots.tz_localize("UTC").tz_convert("Europe/Berlin").normalize().tz_localize(None)
+    avail = daily.reindex(local_day).set_axis(n.snapshots)
+    if avail.isna().any().any():
+        logger.warning("No availability for some days of this week; those stay at 1.")
+    avail = avail.fillna(1.0)
     g = n.generators
     de = g.bus.map(n.buses.country) == "DE"
     for carrier in avail.columns:
@@ -155,6 +158,7 @@ def apply_thermal_availability(n: pypsa.Network) -> None:
             continue
         p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")[gens]
         n.generators_t.p_max_pu[gens] = p_max_pu.mul(avail[carrier], axis=0).clip(0, 1)
+        logger.info("Availability %s: %.2f to %.2f", carrier, avail[carrier].min(), avail[carrier].max())
 
 
 # --- 4. bids of wind and solar -------------------------------------------------
