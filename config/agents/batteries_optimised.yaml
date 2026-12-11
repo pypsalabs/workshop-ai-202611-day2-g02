@@ -1,0 +1,7 @@
+run:
+  name: de-backcast-2025-batteries-optimised
+  shared_resources:
+    policy: de-backcast-2025
+backcast:
+  calibration: workshop/calibration_batteries.py
+  home_battery_mode: optimised
