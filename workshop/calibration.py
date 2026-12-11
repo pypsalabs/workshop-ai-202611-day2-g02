@@ -136,8 +136,10 @@ def correct_wind(n: pypsa.Network) -> None:
 # d = day of year, fitted to the monthly 5th percentile of measured public net
 # generation in 2025 without September by workshop/analysis/fit_must_run.py.
 # Defined by the calendar alone, so it holds for any week of 2025.
+# Lignite is a constant 3 GW instead (about its mean output in the hours with
+# negative prices): its monthly minimum follows prices more than heat.
 MUST_RUN_FLOOR = {
-    "lignite": [3537, 965, 548],
+    "lignite": [3000, 0, 0],
     "coal": [1415, 881, 306],
     "gas": [2417, 1869, 183],
     "biomass": [3626, 397, 116],
