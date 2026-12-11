@@ -6,8 +6,7 @@ Your calibration of the 2025 backcast.
 
 ``calibrate`` is called by ``scripts/backcast/solve_week.py`` for every week
 and for both variants, after the week has been cut out of the 2025 network and
-before it is solved. Change the network ``n`` in place. The baseline does
-nothing here.
+before it is solved. Change the network ``n`` in place.
 
 Your predictions for the test week (15 to 21 September 2025) are made with
 this function too, so write changes that hold for any week of 2025. Changes
@@ -16,9 +15,113 @@ those weeks and not the test week.
 
 Changes that need the full workflow (for example another number of nodes) go
 into a config file instead; see workshop/BACKCAST.md.
+
+Wind correction (German wind only)
+----------------------------------
+1. Offshore placement. PyPSA-Eur spreads the German offshore total by
+   near-shore potential and puts ~78 % of it at Baltic nodes. In 2025 about
+   1.55 GW were in the Baltic (Wikinger, Arkona, Baltic Eagle -> Lubmin;
+   Baltic 1+2 -> Bentwisch) and the rest in the North Sea, landing at Buettel
+   (HelWin, SylWin) and in western Lower Saxony (DolWin, BorWin, Riffgat ->
+   Doerpen West / Diele / Emden). ``OFFSHORE_LANDING`` moves the capacity
+   there; each landing node takes the weather profile of its sea area.
+2. Capacity factor. Quantile mapping of the model's hourly German capacity
+   factor onto measured output (Energy-Charts, 2025 without September,
+   ``data/backcast/wind_measured_2025_without_september.csv``), fitted over
+   the whole year by ``workshop/analysis/fit_wind_correction.py``, which
+   writes ``WIND_CF_MAP`` below. Measured output is after curtailment, so the
+   measured curve is raised by an annual curtailment rate
+   (``CURTAILMENT_ADDBACK``) before the fit: only wakes, outages and cable
+   losses should leave the profile, curtailment is for the grid run to make.
+   Every German generator of a technology is scaled by the same hourly ratio,
+   so the spatial pattern and the timing of the weather stay as modelled.
 """
 
+import numpy as np
+import pandas as pd
 import pypsa
+
+# --- 1. offshore placement --------------------------------------------------
+
+# landing node -> (share of the German offshore total, node whose weather profile it takes)
+OFFSHORE_LANDING = {
+    "DE0 56AC": (0.605, "DE0 36AC"),  # Doerpen West, Diele, Emden: DolWin1-3, BorWin1-3, Riffgat, alpha ventus
+    "DE0 44AC": (0.220, "DE0 44AC"),  # Buettel: HelWin1-2, SylWin1
+    "DE0 36AC": (0.012, "DE0 36AC"),  # Inhausen: Nordergruende
+    "DE0 37AC": (0.128, "DE0 37AC"),  # Lubmin: Wikinger, Arkona, Baltic Eagle
+    "DE0 62AC": (0.035, "DE0 62AC"),  # Bentwisch: Baltic 1, Baltic 2
+}
+
+# --- 2. capacity-factor mapping ---------------------------------------------
+
+# Share of available German wind energy curtailed in a year (all grid levels).
+# Approximate values from the Bundesnetzagentur's reports on grid security
+# for 2023 and 2024; known before 2025.
+CURTAILMENT_ADDBACK = {"onwind": 0.04, "offwind": 0.12}
+
+# Written by workshop/analysis/fit_wind_correction.py: model CF (after step 1) -> target CF
+WIND_CF_MAP = {
+    "onwind": {
+        "model": [0.0, 0.017, 0.029, 0.041, 0.055, 0.066, 0.077, 0.088, 0.1, 0.113, 0.128, 0.144, 0.165, 0.186, 0.21, 0.24, 0.277, 0.327, 0.409, 0.461, 0.526, 0.62, 0.736, 0.94, 1.0],
+        "target": [0.0052, 0.0245, 0.0367, 0.0491, 0.0625, 0.0745, 0.0871, 0.1025, 0.1171, 0.1325, 0.149, 0.1663, 0.1853, 0.2108, 0.2373, 0.269, 0.3034, 0.3467, 0.4105, 0.441, 0.4791, 0.5261, 0.591, 0.7534, 0.7534],
+    },
+    "offwind": {
+        "model": [0.0, 0.047, 0.088, 0.133, 0.175, 0.222, 0.274, 0.33, 0.389, 0.453, 0.522, 0.592, 0.663, 0.723, 0.771, 0.815, 0.847, 0.87, 0.881, 0.883, 0.885, 1.0],
+        "target": [0.0004, 0.0241, 0.049, 0.0743, 0.0968, 0.1202, 0.1452, 0.1732, 0.2047, 0.2387, 0.2778, 0.3416, 0.4035, 0.4685, 0.5352, 0.5988, 0.658, 0.7172, 0.775, 0.7969, 0.8672, 0.8672],
+    },
+}
+
+CARRIERS = {"onwind": ["onwind"], "offwind": ["offwind-ac", "offwind-dc", "offwind-float"]}
+
+
+def german(n: pypsa.Network, tech: str) -> pd.Index:
+    g = n.generators
+    return g.index[g.carrier.isin(CARRIERS[tech]) & (g.bus.map(n.buses.country) == "DE")]
+
+
+def relocate_offshore(n: pypsa.Network) -> None:
+    """Replace German offshore wind by one generator per real landing node."""
+    off = german(n, "offwind")
+    total = n.generators.p_nom[off].sum()
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")[off]
+    template = n.generators.loc[n.generators.p_nom[off].idxmax()]
+    defaults = n.components.generators.defaults
+    static_inputs = defaults.index[defaults.status.str.startswith("Input") & defaults.static]
+    keep = [a for a in static_inputs if a in template.index
+            and a not in ("name", "bus", "p_nom", "p_nom_min", "p_nom_max", "p_max_pu")]
+    for bus, (share, profile_bus) in OFFSHORE_LANDING.items():
+        src = off[n.generators.bus[off] == profile_bus]
+        w = n.generators.p_nom[src]
+        if w.sum() == 0:
+            w = pd.Series(1.0, index=src)
+        profile = (p_max_pu[src] * w).sum(axis=1) / w.sum()
+        p_nom = share * total
+        n.add("Generator", f"{bus} offwind-landing", bus=bus, p_nom=p_nom, p_nom_min=p_nom,
+              p_nom_max=p_nom, p_max_pu=profile, **template[keep].to_dict())
+    n.remove("Generator", off)
+
+
+def aggregate_cf(n: pypsa.Network, tech: str) -> pd.Series:
+    gens = german(n, tech)
+    p_nom = n.generators.p_nom[gens]
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")[gens]
+    return (p_max_pu * p_nom).sum(axis=1) / p_nom.sum()
+
+
+def map_capacity_factor(n: pypsa.Network, tech: str) -> None:
+    x, y = np.asarray(WIND_CF_MAP[tech]["model"]), np.asarray(WIND_CF_MAP[tech]["target"])
+    gens = german(n, tech)
+    cf = aggregate_cf(n, tech)
+    target = pd.Series(np.interp(cf.values, x, y), index=cf.index)
+    ratio = (target / cf).where(cf > 1e-3, 1.0)
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")[gens]
+    n.generators_t.p_max_pu[gens] = p_max_pu.mul(ratio, axis=0).clip(0, 1)
+
+
+def correct_wind(n: pypsa.Network) -> None:
+    relocate_offshore(n)
+    for tech in WIND_CF_MAP:
+        map_capacity_factor(n, tech)
 
 
 def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
@@ -35,11 +138,4 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     config : dict
         The full workflow configuration.
     """
-    # Examples (remove the comment sign to try one):
-    #
-    # Gas price of 2025 instead of the model's default assumption:
-    # gas = n.generators.carrier.isin(["CCGT", "OCGT"])
-    # n.generators.loc[gas, "marginal_cost"] += (36.0 - 42.9) / n.generators.efficiency[gas]
-    #
-    # Let lines be loaded to 100 % instead of 70 %:
-    # n.lines.s_max_pu = 1.0
+    correct_wind(n)
