@@ -1,0 +1,6 @@
+run:
+  name: de-backcast-2025-outside
+  shared_resources:
+    policy: de-backcast-2025
+backcast:
+  calibration: workshop/calibration_outside.py
