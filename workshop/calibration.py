@@ -129,57 +129,32 @@ def correct_wind(n: pypsa.Network) -> None:
         map_capacity_factor(n, tech)
 
 
-# --- 3. must-run floors ----------------------------------------------------------
+# --- 3. thermal availability -------------------------------------------------
 
-# German thermal output that runs whatever the price: heat-led CHP (hard coal,
-# gas, part of lignite), biogas under the EEG, waste incineration, refinery and
-# industrial units. Floor in MW = a + b cos(2 pi d/365) + c sin(2 pi d/365),
-# d = day of year, fitted to the monthly 5th percentile of measured public net
-# generation in 2025 without September by workshop/analysis/fit_must_run.py.
-# Defined by the calendar alone, so it holds for any week of 2025.
-# Lignite is a constant 3 GW instead (about its mean output in the hours with
-# negative prices): its monthly minimum follows prices more than heat.
-MUST_RUN_FLOOR = {
-    "lignite": [3000, 0, 0],
-    "coal": [1415, 881, 306],
-    "gas": [2417, 1869, 183],
-    "biomass": [3626, 397, 116],
-    "waste": [803, -28, -151],
-    "oil": [198, -35, 40],
-}
-# floor group -> model carriers that carry it (gas CHP is modelled as CCGT, not OCGT)
-MUST_RUN_CARRIERS = {
-    "lignite": ["lignite"],
-    "coal": ["coal"],
-    "gas": ["CCGT"],
-    "biomass": ["biomass"],
-    "waste": ["waste"],
-    "oil": ["oil"],
-}
+# Hourly availability per carrier of German thermal plants as announced on the
+# ENTSO-E Transparency Platform before each day-ahead auction (REMIT outage
+# messages, units >= 100 MW). Built by workshop/analysis/build_thermal_availability.py.
+THERMAL_AVAILABILITY = Path(__file__).resolve().parents[1] / "data/backcast/thermal_availability_entsoe_2025.csv"
 
 
-def must_run_floor_mw(snapshots: pd.DatetimeIndex) -> pd.DataFrame:
-    w = 2 * np.pi * snapshots.dayofyear.values / 365
-    return pd.DataFrame({g: a + b * np.cos(w) + c * np.sin(w) for g, (a, b, c) in MUST_RUN_FLOOR.items()},
-                        index=snapshots).clip(lower=0)
-
-
-def apply_must_run(n: pypsa.Network) -> None:
-    """Set p_min_pu of German thermal generators so that each group produces at least its floor."""
-    floor = must_run_floor_mw(n.snapshots)
+def apply_thermal_availability(n: pypsa.Network) -> None:
+    """Scale p_max_pu of German thermal generators by the announced availability."""
+    if not THERMAL_AVAILABILITY.exists():
+        logger.warning("No %s, thermal plants stay fully available.", THERMAL_AVAILABILITY)
+        return
+    avail = pd.read_csv(THERMAL_AVAILABILITY, index_col=0, parse_dates=True)
+    missing = n.snapshots.difference(avail.index)
+    if len(missing):
+        logger.warning("No announced availability for %d of %d hours; those stay at 1.", len(missing), len(n.snapshots))
+    avail = avail.reindex(n.snapshots).fillna(1.0)
     g = n.generators
     de = g.bus.map(n.buses.country) == "DE"
-    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
-    for group, carriers in MUST_RUN_CARRIERS.items():
-        gens = g.index[de & g.carrier.isin(carriers)]
-        cap = g.p_nom[gens].sum()
-        if cap == 0:
+    for carrier in avail.columns:
+        gens = g.index[de & (g.carrier == carrier)]
+        if gens.empty:
             continue
-        share = (floor[group] / cap).clip(upper=1)
-        # every unit of the group runs at the same share, never above what is available
-        p_min_pu = pd.DataFrame({gen: share for gen in gens}, index=n.snapshots)
-        n.generators_t.p_min_pu[gens] = p_min_pu.clip(upper=p_max_pu[gens])
-        logger.info("Must-run %s: %.0f to %.0f MW of %.0f MW", group, floor[group].min(), floor[group].max(), cap)
+        p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")[gens]
+        n.generators_t.p_max_pu[gens] = p_max_pu.mul(avail[carrier], axis=0).clip(0, 1)
 
 
 # --- 4. bids of wind and solar -------------------------------------------------
@@ -250,6 +225,59 @@ def apply_res_bids(n: pypsa.Network) -> None:
                           [(share, INSENSITIVE_BID), (1 - share, 0.0)])
 
 
+# --- 5. must-run floors ----------------------------------------------------------
+
+# German thermal output that runs whatever the price: heat-led CHP (hard coal,
+# gas, part of lignite), biogas under the EEG, waste incineration, refinery and
+# industrial units. Floor in MW = a + b cos(2 pi d/365) + c sin(2 pi d/365),
+# d = day of year, fitted to the monthly 5th percentile of measured public net
+# generation in 2025 without September by workshop/analysis/fit_must_run.py.
+# Defined by the calendar alone, so it holds for any week of 2025.
+# Lignite is a constant 3 GW instead (about its mean output in the hours with
+# negative prices): its monthly minimum follows prices more than heat.
+MUST_RUN_FLOOR = {
+    "lignite": [3000, 0, 0],
+    "coal": [1415, 881, 306],
+    "gas": [2417, 1869, 183],
+    "biomass": [3626, 397, 116],
+    "waste": [803, -28, -151],
+    "oil": [198, -35, 40],
+}
+# floor group -> model carriers that carry it (gas CHP is modelled as CCGT, not OCGT)
+MUST_RUN_CARRIERS = {
+    "lignite": ["lignite"],
+    "coal": ["coal"],
+    "gas": ["CCGT"],
+    "biomass": ["biomass"],
+    "waste": ["waste"],
+    "oil": ["oil"],
+}
+
+
+def must_run_floor_mw(snapshots: pd.DatetimeIndex) -> pd.DataFrame:
+    w = 2 * np.pi * snapshots.dayofyear.values / 365
+    return pd.DataFrame({g: a + b * np.cos(w) + c * np.sin(w) for g, (a, b, c) in MUST_RUN_FLOOR.items()},
+                        index=snapshots).clip(lower=0)
+
+
+def apply_must_run(n: pypsa.Network) -> None:
+    """Set p_min_pu of German thermal generators so that each group produces at least its floor."""
+    floor = must_run_floor_mw(n.snapshots)
+    g = n.generators
+    de = g.bus.map(n.buses.country) == "DE"
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
+    for group, carriers in MUST_RUN_CARRIERS.items():
+        gens = g.index[de & g.carrier.isin(carriers)]
+        cap = g.p_nom[gens].sum()
+        if cap == 0:
+            continue
+        share = (floor[group] / cap).clip(upper=1)
+        # every unit of the group runs at the same share, never above what is available
+        p_min_pu = pd.DataFrame({gen: share for gen in gens}, index=n.snapshots)
+        n.generators_t.p_min_pu[gens] = p_min_pu.clip(upper=p_max_pu[gens])
+        logger.info("Must-run %s: %.0f to %.0f MW of %.0f MW", group, floor[group].min(), floor[group].max(), cap)
+
+
 def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     """
     Adjust the network before it is solved.
@@ -265,5 +293,6 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
         The full workflow configuration.
     """
     correct_wind(n)
+    apply_thermal_availability(n)
     apply_must_run(n)
     apply_res_bids(n)
