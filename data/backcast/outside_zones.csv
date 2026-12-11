@@ -1,6 +1,6 @@
 zone,x,y,type,water_value_factor,note
-NO,7.0,58.8,hydro,0.50,"Norway (south, NO2), reservoir hydro. Water value = factor x SRMC of an efficient CCGT. Factor from the 2025 forward prices traded in 2024 (NO2 roughly half the German baseload level, about 45 vs 90 EUR/MWh); approximate, not fitted"
-SE,13.5,56.0,hydro,0.55,"Sweden (SE3/SE4 seen as one zone), hydro and nuclear behind the southern cuts. SE4 2025 forwards traded in 2024 a bit above NO2; approximate, not fitted"
-GB,-1.0,52.0,thermal,,"Great Britain, gas sets the price in most hours. UK carbon (UKA about 40 GBP/t plus carbon price support 18 GBP/t, about 68 EUR/t) is close to the EUA price of the model (74), so the same SRMC ladder is used"
-IT,9.5,45.3,thermal,,"Italy North, gas sets the price in most hours (PSV close to TTF)"
-ES,-3.5,40.4,thermal,,"Spain, gas ladder. Missing: midday solar surplus, which makes Spain export at low prices in spring and summer"
+NO,7.0,58.8,hydro,0.581,"Norway (south, NO2), reservoir hydro. Water value = factor x SRMC of a CCGT at efficiency 0.58. Factor = mean 2024 day-ahead price NO2 (50.12 EUR/MWh, Energy-Charts API, bzn=NO2, 2024-01-01 to 2024-12-31, 8784 h) / 2024 CCGT SRMC 86.2 EUR/MWh = (TTF 2024 34.56 + 0.198 x EUA 2024 66.11) / 0.58 + 4. TTF: World Bank CMO 'Natural gas, Europe' 2024 mean 10.96 USD/MMBtu, at 1.0824 USD/EUR (ECB 2024 mean); EUA: resources/de-backcast-2025/co2_price.csv 2024 mean. 2024 data only"
+SE,13.5,56.0,hydro,0.577,"Sweden (SE3/SE4 seen as one zone). Factor = mean 2024 day-ahead price SE4 (49.71 EUR/MWh, Energy-Charts API, bzn=SE4, 2024) / 2024 CCGT SRMC 86.2 EUR/MWh (as for NO). 2024 data only"
+GB,-1.0,52.0,thermal,,"Great Britain, gas sets the price in most hours. UK carbon (UKA about 40 GBP/t plus carbon price support 18 GBP/t, about 68 EUR/t) is close to the EUA price of the model (74), so the same SRMC ladder is used. Not used (ZONES)"
+IT,9.5,45.3,thermal,,"Italy North, gas sets the price in most hours (PSV close to TTF). Not used (ZONES)"
+ES,-3.5,40.4,thermal,,"Spain, gas ladder. Missing: midday solar surplus. Not used (ZONES)"

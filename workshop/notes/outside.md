@@ -1,5 +1,58 @@
 # Markets outside the model: NO, SE, GB, IT, ES
 
+## Current state (run 2): NO and SE only, 2024-based water values
+
+`ZONES = ["NO", "SE"]` in `workshop/calibration_outside.py`. GB, IT and ES stay
+in the data but are off: without their own wind and solar they absorbed in
+nearly every hour (run 1 below).
+
+Water-value factors now use 2024 data only. The run-1 factors (0.50/0.55) came
+from a recollection of 2025 price levels. A 2025 aggregate includes the test
+week, so they were replaced.
+
+- Mean day-ahead price 2024: NO2 50.12 and SE4 49.71 EUR/MWh (for reference,
+  DE-LU 78.51). Source: Energy-Charts API (`/price?bzn=...`, 2024-01-01 to
+  2024-12-31, 8784 h, CC BY 4.0, Bundesnetzagentur | SMARD.de). No 2025 price
+  was opened.
+- CCGT cost in 2024 at efficiency 0.58 is 86.2 EUR/MWh: (TTF 34.56 +
+  0.198 x EUA 66.11) / 0.58 + 4. TTF is the World Bank CMO "Natural gas,
+  Europe" 2024 mean (10.96 USD/MMBtu at 1.0824 USD/EUR). EUA is the 2024 mean
+  in `resources/de-backcast-2025/co2_price.csv`.
+- The factors are f_NO = 50.12/86.2 = 0.581 and f_SE = 49.71/86.2 = 0.577.
+  With the model's gas and CO2 cost this gives water values of about 61 (NO)
+  and 60 (SE) EUR/MWh.
+
+Combined with the trade limits: `config/agents/outside_tl.yaml` and
+`workshop/calibration_outside_tl.py` (calibrate of calibration_tradelimits.py,
+then add_outside). The outside buses have country NO/SE, which
+extra_functionality_tradelimits.py maps to NO2/SE4. The DE<->NO2 and DE<->SE4
+constraints are therefore built on NordLink and Baltic Cable (the log shows
+them in all 4 solves). Their published limits are never below the link
+capacities (1400/1444 and 600/615 MW), so the constraints are active but do
+not bind. NordLink and Baltic Cable export at their limit in 23 to 131 hours
+per solve.
+
+| week | run | price_mae | bias | curt. MAE GWh | curt. GWh (grid/market) | load shedding MWh |
+|---|---|---|---|---|---|---|
+| Jan | baseline | 21.7 | +2.2 | 20.1 | 192 (192/0) | 605 |
+| Jan | tradelimits | 15.5 | -7.7 | 20.4 | 201 (201/0) | 605 |
+| Jan | outside NO+SE | 22.3 | +0.1 | 36.3 | 68 (68/0) | 0 |
+| Jan | combined | 18.1 | -5.7 | 34.4 | 81 (81/0) | 0 |
+| Jun | baseline | 37.4 | -28.0 | 40.7 | 511 (580/69) | 0 |
+| Jun | tradelimits | 33.5 | -29.4 | 18.4 | 130 (616/584) | 0 |
+| Jun | outside NO+SE | 29.3 | -17.7 | 21.4 | 366 (403/37) | 0 |
+| Jun | combined | 27.3 | -22.5 | 25.4 | 54 (458/486) | 0 |
+
+The test week (2025-09-15) solves with both configs.
+
+Reading: NO/SE remove the DK load shedding and raise the June price. They
+also lower January curtailment, which was already too low, so the
+curtailment MAE gets worse in January (20 to 34-36). In June, combined with
+the trade limits, the curtailment MAE is 25.4 against 18.4 for the trade
+limits alone.
+
+## Run 1 (all five zones, superseded)
+
 Files: `config/agents/outside.yaml` (run `de-backcast-2025-outside`),
 `workshop/calibration_outside.py` (shared `calibrate()` plus `add_outside()`),
 `data/backcast/outside_links.csv`, `data/backcast/outside_zones.csv`.
@@ -34,9 +87,9 @@ prices in the model, and the method is the same for every week.
 - GB, IT, ES (gas-set): absorb at SRMC of CCGTs with efficiency 0.60/0.56/0.52
   (102/109/117 EUR/MWh), supply at 0.48/0.44/0.40 (126/137/150).
 - NO, SE (hydro): water value w = f x SRMC(eff 0.58). Absorb at
-  w x 0.9/0.7/0.5, supply at w x 1.1/1.3/1.5. f_NO = 0.50 and f_SE = 0.55,
-  from the level of 2025 forwards traded in 2024 relative to German baseload
-  (approximate, not fitted). This gives NO 26 to 79 and SE 29 to 87 EUR/MWh.
+  w x 0.9/0.7/0.5, supply at w x 1.1/1.3/1.5. Run 1 used f_NO = 0.50 and
+  f_SE = 0.55 from a recollection of 2025 price levels. That broke the data
+  rule, and run 2 replaces them with 2024-based factors (see above).
 
 Free parameters: the two efficiency ladders, HYDRO_REF_EFF 0.58, the hydro
 multipliers, f_NO and f_SE, VOM 4, LINK_COST 0.5. None was tuned: one round
@@ -80,7 +133,7 @@ ES +3000 (at the limit), NO -1500, SE -800.
 
 ## Data rule
 
-No observed outcome of any week, and no external zone price, was used. The
+Run 2: only 2024 prices of NO2 and SE4 (annual means) are used; no 2025 price was opened. Run 1 relied on a recollection of 2025 levels, which is replaced. The
 inputs are interconnector capacities and NTCs (known ahead), plus the model's
 own fuel and CO2 cost. Nothing was left out, because nothing mixed was
 retrieved.

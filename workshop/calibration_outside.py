@@ -26,7 +26,8 @@ all CCGTs in the network, so they follow whatever fuel prices the model uses):
   0.48/0.44/0.40;
 - hydro zones (NO, SE): water value w = factor x SRMC of a CCGT at 0.58,
   absorb at w x 0.9/0.7/0.5, supply at w x 1.1/1.3/1.5. Factors in
-  ``data/backcast/outside_zones.csv``.
+  ``data/backcast/outside_zones.csv``: mean 2024 day-ahead price of NO2 / SE4
+  divided by the 2024 cost of that CCGT (2024 TTF and EUA), 2024 data only.
 
 No observed price of any external zone is used. The curves depend only on the
 fuel and CO2 prices of the model, so the method is the same for every week.
@@ -45,6 +46,11 @@ DATA = HERE.parent / "data/backcast"
 _spec = importlib.util.spec_from_file_location("calibration_shared", HERE / "calibration.py")
 _shared = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_shared)
+
+# Zones added (rows of data/backcast/outside_zones.csv). GB, IT and ES are in
+# the data but off: without their own wind and solar they absorb in almost every
+# hour (see workshop/notes/outside.md).
+ZONES = ["NO", "SE"]
 
 # --- free parameters (all documented in workshop/notes/outside.md) -----------
 THERMAL_ABSORB_EFF = [0.60, 0.56, 0.52]  # gas plants displaced by imports
@@ -77,7 +83,7 @@ def zone_prices(zone: pd.Series, th: float) -> tuple[list[float], list[float]]:
 
 
 def add_outside(n: pypsa.Network) -> None:
-    zones = pd.read_csv(DATA / "outside_zones.csv", index_col="zone")
+    zones = pd.read_csv(DATA / "outside_zones.csv", index_col="zone").loc[ZONES]
     links = pd.read_csv(DATA / "outside_links.csv")
     th = fuel_cost_th(n)
     for c in ("outside supply", "outside demand", "outside link"):

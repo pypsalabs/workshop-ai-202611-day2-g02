@@ -1,0 +1,9 @@
+run:
+  name: de-backcast-2025-outside-tl
+  shared_resources:
+    policy: de-backcast-2025
+backcast:
+  calibration: workshop/calibration_outside_tl.py
+solving:
+  options:
+    custom_extra_functionality: workshop/extra_functionality_tradelimits.py
