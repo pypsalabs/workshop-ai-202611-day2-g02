@@ -161,10 +161,14 @@ if __name__ == "__main__":
 
     solver_name = solving["solver"]["name"]
     solver_options = solving["solver_options"][solving["solver"]["options"]]
+    # relax the commitment of committable generators to continuous status
+    # (default False: without committable generators this changes nothing)
+    linearized_uc = snakemake.config["backcast"].get("linearized_unit_commitment", False)
     status, condition = n.optimize(
         solver_name=solver_name,
         extra_functionality=extra_functionality,
         transmission_losses=solving["options"]["transmission_losses"],
+        linearized_unit_commitment=linearized_uc,
         solver_options=solver_options,
         log_fn=snakemake.log.solver,
     )

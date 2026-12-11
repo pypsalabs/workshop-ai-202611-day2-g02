@@ -1,0 +1,10 @@
+run:
+  name: de-backcast-2025-startup
+  shared_resources:
+    policy: de-backcast-2025
+backcast:
+  calibration: workshop/calibration_startup.py
+  linearized_unit_commitment: true
+solving:
+  options:
+    custom_extra_functionality: workshop/extra_functionality_startup.py
