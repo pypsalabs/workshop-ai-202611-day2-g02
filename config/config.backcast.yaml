@@ -76,6 +76,11 @@ clustering:
 
 solving:
   mem_mb: 8000
+  options:
+    # day-ahead trade limits of DE-LU per border and hour (JAO maxBex, Core net
+    # position range, CH NTC proxy), in market and grid run; calls
+    # data/custom_extra_functionality.py first. See workshop/notes/tradelimits.md
+    custom_extra_functionality: workshop/extra_functionality_tradelimits.py
   solver:
     name: copt               # floating licence of the workshop, client.ini in ~/copt
     options: copt-backcast
